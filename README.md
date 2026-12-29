@@ -1,68 +1,23 @@
 # 한국 사회·정치 조사팀
 
-GitHub Copilot CLI(명령줄 도구)에서 `/team` 뒤에 질문이나 만들 문서를 적는다. 조사자와 검토자가 서로의 결론을 보지 않고 작업한다. 편집자가 두 결과를 대조해 한국어 초안을 만든다. 검토한 초안만 위키에 넣고 Git으로 관리한다.
+GitHub Copilot CLI(명령줄 도구)에서 `/team`으로 조사·검토·문서 작성을 요청한다. Go가 역할별 세션을 조정하고 근거를 검사한다. 검토한 초안만 LLM Wiki에 저장한다.
 
-## 처음 실행하기
+**[처음 실행하기 · 질문 예시 · 위키 반영](getting-started.md)** · [조사 규칙](AGENTS.md) · [권한과 장애 대응](SECURITY.md)
 
-Git, [GitHub Copilot CLI](https://docs.github.com/copilot/how-tos/set-up/install-copilot-cli) 이용 권한과 로그인, [Go 1.26 이상](go.mod)이 필요하다. 위키와 Playwright는 Node.js 20 이상, 법령과 NotebookLM은 `uvx`를 사용한다. 저장소에는 Go 코드만 둔다. 외부 도구의 실행 환경은 별도다.
+## 요청 하나를 처리하는 방식
 
-```powershell
-git clone https://github.com/luncliff/politics-agents.git
-cd politics-agents
-$env:COPILOT_HOME = "$PWD\.copilot"
-copilot
-```
+[조정자](.github/agents/orchestrator.agent.md)가 질문과 입력 조건으로 [조사자](.github/agents/researcher.agent.md)와 [검토자](.github/agents/reviewer.agent.md)의 참여를 결정한다. 두 역할이 필요하면 독립적으로 동시에 작업한다. [편집자](.github/agents/editor.agent.md)가 최신 분석을 바탕으로 초안을 쓰면 조정자는 완료 여부와 보완할 역할을 결정한다.
 
-인증을 요구하면 같은 환경에서 `copilot login`을 실행한다. [프로젝트 설정](.github/copilot/settings.json)과 [도구 목록](.mcp.json)을 검토한 뒤 폴더를 신뢰한다. 기본 모델은 **MAI 2 Code Flash**(`mai-code-2-flash`)다. `/skills list`로 `team`을 확인한다.
+- [역할과 메시지](agents.go): 역할별 구조체는 `role` 인터페이스로 자신에게 필요한 입력을 구성한다. 각 작업자는 전용 채널에서 메시지를 순서대로 받아 하나의 세션으로 처리한다.
+- [조정과 인계](team.go): 같은 단계의 응답을 모두 받은 뒤 최신 결과만 다음 단계로 넘긴다. 실패하면 동료 작업을 취소하고, 종료할 때는 채널을 닫고 `sync.WaitGroup`으로 작업자 종료를 기다린다.
+- [세션 연결](sessions.go): Copilot SDK(소프트웨어 개발 도구) 호출을 `session` 인터페이스 뒤에 둔다. [단위 검사](agents_test.go)는 모델을 호출하지 않고 배정, 인계, 재사용, 취소와 종료를 검증한다.
 
-```text
-/team 지방자치법 제28조를 근거로 조례안 검토표를 만들어 줘.
-/team 기존 버스 노선 관리 권한 자료로 성남시와 경기도의 역할을 비교해 줘.
-/team 분당구 버스 이용 실태를 조사할 설문 초안을 만들어 줘.
-```
+새 분석 역할은 [역할 지침](.github/agents)에 파일을 추가하고 같은 이름의 `role` 구현을 `newOrchestrator`에 등록한다. 조정자가 선택할 수 있도록 역할 지침에 선택 기준을 적는다. [Go의 인터페이스와 합성](https://go.dev/doc/effective_go#interfaces_and_types), [채널과 취소](https://go.dev/blog/pipelines)를 설계 기준으로 삼는다.
 
-[/team](.agents/skills/team/SKILL.md)은 [civic 서버](cmd/civic/main.go)의 `draft` 도구를 호출한다. 첫 실행 때 [Copilot SDK(소프트웨어 개발 도구)](https://github.com/microsoft/copilot-sdk/tree/go/v2.0.16/go)의 번들러로 해당 운영체제용 런타임을 받는다. 이후에는 같은 번들을 재사용한다. 도구 권한을 요청하면 전달할 자료를 확인한다. 팀 한 번에 모델 세션 세 개를 사용한다.
+## 검사
 
-## 터미널에서 직접 실행하기
+`go test ./...`와 `go vet ./...`는 기본적으로 모델을 호출하지 않는다. [자동 검사](.github/workflows/lint.yml)는 경합 검사와 함께 `TEST_WIKI=1`로 공식 위키 서버를, `TEST_BROWSER=1`로 Chrome을 사용한다.
 
-저장소 루트에서 실행한다. `go tool bundler`는 처음과 SDK 변경 때만 필요하다. `go build .`로 런타임을 포함한 실행 파일도 만들 수 있다. 실행 위치는 역할·설정·자료가 있는 저장소 루트다.
-
-```powershell
-go tool bundler
-go run . -law 지방자치법 -article 제28조 -- '법률의 위임이 필요한 경우만 정리해 줘.'
-go run . -skill track-transit -source '2026-05 경기도 성남시 버스 노선 관리 권한 구조.md' -- '제10조의 노선 변경 절차를 요약해 줘.'
-```
-
-| 입력 | 팀이 사용하는 근거 |
-| --- | --- |
-| `-law`와 `-article` | Legalize KR의 `laws_article` 응답. [로컬 법령 저장소](보관함/AGENTS.md)가 있으면 우선 사용한다. 한국 기준 오늘 날짜와 파일 시행일을 대조하고 로컬 복제본 사용 여부를 근거에 표시한다. 조문별 시행일과 경과 규정은 별도 확인한다. |
-| `-source` | [결과 폴더](보관함/결과) 바로 아래의 검토한 Markdown 파일명. 여러 번 지정할 수 있다. [필수 메타데이터](보관함/AGENTS.md)와 본문 크기(최대 100,000바이트)를 검사한다. |
-| `-skill` | [분야별 스킬](.agents/skills) 하나의 조사 기준. 조사 세션에 실행 권한을 추가하지 않는다. |
-| 근거 없음 | 제안·설문·조사 설계를 작성한다. 확인된 사실을 새로 주장할 수 없다. |
-
-자료 수집은 대화 세션과 Go가 맡는다. [조사자](.github/agents/researcher.agent.md)와 [검토자](.github/agents/reviewer.agent.md)는 독립 세션에서 동시에 작업한다. [Go 조정 코드](team.go)가 채널로 두 결과를 받은 뒤 [편집자](.github/agents/editor.agent.md)를 실행한다. 한 세션이 실패하면 동료 세션을 취소하고 편집을 중단한다. 전체 제한 시간은 5분이다.
-
-## 검토한 답을 지식으로 남기기
-
-1. 터미널에 나타난 `.copilot/drafts/<해시>.md`를 연다. [검사 코드](main.go)는 사실별 출처 번호와 근거 문구가 입력에 있는지 확인한다. 본문 행 번호는 메타데이터를 뺀 **입력 자료** 기준이다. 사실이 실제로 도출되는지, 자료가 최신인지, 개인정보가 없는지는 사람이 판단한다.
-2. 검토한 초안의 파일명에서 확장자를 뺀 64자리 해시를 아래 명령에 넣는다. 내용이 바뀌거나 같은 페이지가 이미 있으면 저장을 거부한다.
-
-   ```powershell
-   go run . save '검토한 초안의 64자리 해시'
-   ```
-
-3. [LLM Wiki 공식 서버](https://github.com/microsoft/llmwiki/tree/504891fae83f796ecf3ab295413dc125c61d8d02/plugin)가 `.wiki/`를 초기화하고 한국어 페이지와 색인을 기록한다. 외부 서버가 생성하는 관리 파일과 색인 항목명은 영어다. 다음 질문부터 `wiki_query`로 검색한 결과를 참고한다. 과거 답변은 새 사실의 근거로 쓰지 않는다.
-4. `git status --short`로 변경을 확인한다. 검토한 위키 파일만 `git add`로 선택하고 `git diff --cached`를 읽은 뒤 직접 커밋한다.
-
-VS Code 확장이 없어도 된다. [Go 연결 코드](mcp.go)가 공식 플러그인의 MCP(Model Context Protocol, 모델과 도구의 연결 규약) 서버를 내려받아 실행 전에 SHA-256을 확인한다. 위키 도구 중 검색·열람·점검만 대화 세션에 노출한다.
-
-## 분야별 도구와 점검
-
-- [자료원 선택](문서/AGENTS.md) · [조례 수집](.agents/skills/collect-ordinance/SKILL.md) · [예산 추적](.agents/skills/track-budget/SKILL.md) · [NotebookLM](notebooks/README.md)
-- [성남시의회 회의록](.agents/skills/scrape-council-minutes/SKILL.md): Chrome이 있는 환경에서 `go run ./cmd/minutes records.jsonl`로 수집한다.
-- [합성 시민 패널](문서/nemotron-personas.md): `go run ./cmd/panel -local -size 10 -seed 42`로 같은 표본을 재현한다.
-- `go test ./...`는 기본적으로 모델을 호출하지 않는다. `TEST_WIKI=1`이면 공식 서버, `TEST_BROWSER=1`이면 Chrome으로 임시 자료를 검사한다. [자동 검사](.github/workflows/lint.yml)는 두 검사를 모두 실행한다.
-- `TEST_TEAM=1`에서 `go test -run TestLiveTeam -v .`를 실행하면 실제 Copilot 세션 세 개를 사용한다. [통합 검사](team_test.go)는 `civic`으로 지방자치법 제28조를 조사하고, 인용과 초안 해시를 대조한다. 위키에는 저장하지 않는다.
-- 인증·호출 제한·근거 오류는 [보안 및 장애 대응](SECURITY.md)을 따른다. 운영 규칙은 [AGENTS.md](AGENTS.md)에 있다.
+`TEST_TEAM=1`에서 `go test -run TestLiveTeam -v .`를 실행하면 [통합 검사](team_test.go)가 실제 모델을 호출한다. 같은 연결에서 지방자치법 제28조 조사와 설문 작성을 순서대로 요청한다. 초안은 로컬에 남기고 위키에는 쓰지 않는다.
 
 코드와 자체 문서는 [CC0 1.0](LICENSE)을 적용한다. 외부 자료와 런타임은 각 공급자의 이용 조건을 따른다.

@@ -10,7 +10,7 @@
   - [참고자료-정책브리핑.md](참고자료-정책브리핑.md) — 대한민국 정책브리핑(korea.kr) 중앙정부 보도자료·간행물 참조.
   - [nemotron-personas.md](nemotron-personas.md) — Nemotron-Personas-Korea 가이드.
 - 조례안 작성 패키지는 [성남시-조례안-템플릿.md](../보관함/양식/성남시-조례안-템플릿.md), [성남시-조례안-작성-안내.md](../보관함/양식/성남시-조례안-작성-안내.md)를 사용한다.
-- 사용자용 도구 사용법은 [README.md](../README.md), 팀 운영 규칙은 [AGENTS.md](../AGENTS.md)를 따른다.
+- 사용자용 도구 사용법은 [시작 안내](../getting-started.md), 팀 운영 규칙은 [조사 규칙](../AGENTS.md)을 따른다.
 - 보안 정책은 루트 [SECURITY.md](../SECURITY.md) 하나로 단일화한다.
 
 ## 일반 지침

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,64 +12,6 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
-
-func TestTeamJoinsIndependentSessions(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
-	ready := make(chan string, 2)
-	start := make(chan struct{})
-	go func() {
-		for range 2 {
-			select {
-			case <-ready:
-			case <-ctx.Done():
-				return
-			}
-		}
-		close(start)
-	}()
-	text, err := runTeam(ctx, func(ctx context.Context, role, input string) (string, error) {
-		if role == "editor" {
-			if !strings.Contains(input, "evidence-researcher") || !strings.Contains(input, "evidence-reviewer") {
-				t.Fatal("editor did not receive both notes")
-			}
-			return "report", nil
-		}
-		ready <- role
-		select {
-		case <-start:
-			return "evidence-" + role, nil
-		case <-ctx.Done():
-			return "", ctx.Err()
-		}
-	}, "question")
-	if err != nil || text != "report" {
-		t.Fatalf("team: %q, %v", text, err)
-	}
-}
-
-func TestFailureCancelsPeerAndSkipsEditor(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-	defer cancel()
-	failure := errors.New("failed query")
-	_, err := runTeam(ctx, func(ctx context.Context, role, _ string) (string, error) {
-		switch role {
-		case "researcher":
-			return "", failure
-		case "reviewer":
-			<-ctx.Done()
-			if !errors.Is(ctx.Err(), context.Canceled) {
-				t.Error("peer was not canceled")
-			}
-		default:
-			t.Error("editor must not run")
-		}
-		return "", ctx.Err()
-	}, "question")
-	if !errors.Is(err, failure) {
-		t.Fatal(err)
-	}
-}
 
 func TestSourceBoundaryAndCitation(t *testing.T) {
 	t.Chdir(t.TempDir())
@@ -86,17 +27,19 @@ func TestSourceBoundaryAndCitation(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw := `{"title":"조례","facts":[{"text":"조문","source":1,"evidence":"조례 제정 조문"}],"interpretation":"해석","limits":"범위"}`
-	if _, err := render(strings.Replace(raw, "제정", "폐지", 1), []source{s}); err == nil {
+	r, err := parseReport(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.markdown([]source{{Text: "조례 폐지 조문"}}); err == nil {
 		t.Fatal("fabricated evidence accepted")
 	}
-	long := strings.Repeat("조례 제정 조문", 13)
-	if _, err := render(strings.Replace(raw, "조례 제정 조문", long, 1), []source{{Text: long, URL: s.URL}}); err != nil {
-		t.Fatal("rejected a matching paragraph:", err)
-	}
-	if _, err := render(raw, nil); err == nil {
+	if _, err := r.markdown(nil); err == nil {
 		t.Fatal("unverified citation accepted")
 	}
-	body, err := render(raw, []source{s})
+	s.Text = strings.Repeat(s.Text, 13)
+	r.Facts[0].Evidence = s.Text
+	body, err := r.markdown([]source{s})
 	if err != nil || !strings.Contains(string(body), s.Hash) || !strings.Contains(string(body), "[근거 1](<"+s.URL+">)") {
 		t.Fatalf("missing evidence: %s, %v", body, err)
 	}
@@ -155,7 +98,7 @@ func TestWikiRoundTrip(t *testing.T) {
 
 func TestLiveTeam(t *testing.T) {
 	if os.Getenv("TEST_TEAM") != "1" {
-		t.Skip("set TEST_TEAM=1 to use three authenticated Copilot sessions")
+		t.Skip("set TEST_TEAM=1 to use authenticated Copilot sessions")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
 	defer cancel()
@@ -176,6 +119,11 @@ func TestLiveTeam(t *testing.T) {
 	var out struct{ Draft, SHA256 string }
 	data, err := json.Marshal(res.StructuredContent)
 	if err != nil || res.IsError || json.Unmarshal(data, &out) != nil || !hashPattern.MatchString(out.SHA256) {
+		for _, c := range res.Content {
+			if msg, ok := c.(*mcp.TextContent); ok && res.IsError {
+				t.Log(msg.Text)
+			}
+		}
 		t.Fatal("civic draft failed or returned invalid output")
 	}
 	saved, err := os.ReadFile(filepath.Join(".copilot", "drafts", out.SHA256+".md"))
@@ -183,4 +131,18 @@ func TestLiveTeam(t *testing.T) {
 		t.Fatal("expected a persisted, cited answer about delegation")
 	}
 	t.Log("verified draft:", out.SHA256)
+	res, err = s.CallTool(ctx, &mcp.CallToolParams{Name: "draft", Arguments: map[string]string{
+		"question": "사실 주장은 넣지 말고 버스 정류장 이용 설문 문항 한 개만 작성해 줘.",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err = json.Marshal(res.StructuredContent)
+	if err != nil || res.IsError || json.Unmarshal(data, &out) != nil || !strings.Contains(out.Draft, "버스") ||
+		strings.Contains(out.Draft, "지방자치법") || digest([]byte(out.Draft)) != out.SHA256 {
+		if res.IsError && len(res.Content) > 0 {
+			t.Log(res.Content[0])
+		}
+		t.Fatal("failed to handle an independent second question")
+	}
 }

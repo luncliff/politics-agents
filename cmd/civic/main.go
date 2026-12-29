@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -13,64 +13,73 @@ import (
 	"sync"
 	"time"
 
+	"github.com/luncliff/politics-agents/internal/civic"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-type request struct {
-	Question string   `json:"question" jsonschema:"Korean question or writing task"`
-	Sources  []string `json:"sources,omitempty" jsonschema:"Reviewed public Markdown filenames from the results directory"`
-	Skill    string   `json:"skill,omitempty" jsonschema:"Optional project research skill name"`
-	Law      string   `json:"law,omitempty" jsonschema:"Korean statute name; requires article"`
-	Article  string   `json:"article,omitempty" jsonschema:"Statute article number; requires law"`
+// Keep tool discovery independent of the runtime download and authentication.
+type launcher struct {
+	mu     sync.Mutex
+	server *mcp.ClientSession
 }
 
-type response struct {
-	Draft  string `json:"draft"`
-	SHA256 string `json:"sha256"`
-}
-
-var bundleLock sync.Mutex
-
-func prepare(ctx context.Context) error {
-	bundleLock.Lock()
-	defer bundleLock.Unlock()
-	name := fmt.Sprintf("zcopilot_%s_%s.go", runtime.GOOS, runtime.GOARCH)
-	if _, err := os.Stat(name); !errors.Is(err, os.ErrNotExist) {
-		return err
+func (l *launcher) connect(ctx context.Context) (*mcp.ClientSession, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.server != nil {
+		return l.server, nil
 	}
-	cmd := exec.CommandContext(ctx, "go", "tool", "bundler")
+	name := fmt.Sprintf("zcopilot_%s_%s.go", runtime.GOOS, runtime.GOARCH)
+	if _, err := os.Stat(name); errors.Is(err, os.ErrNotExist) {
+		cmd := exec.CommandContext(ctx, "go", "tool", "bundler")
+		cmd.Stderr = os.Stderr
+		if err := cmd.Run(); err != nil {
+			return nil, fmt.Errorf("prepare Copilot runtime: %w", err)
+		}
+	} else if err != nil {
+		return nil, err
+	}
+	// The transport owns the child, not the first request's context.
+	cmd := exec.Command("go", "run", ".", "civic")
 	cmd.Stderr = os.Stderr
-	return cmd.Run()
+	client := mcp.NewClient(&mcp.Implementation{Name: "civic-launcher", Version: "1"}, nil)
+	s, err := client.Connect(ctx, &mcp.CommandTransport{Command: cmd, TerminateDuration: 15 * time.Second}, nil)
+	if err != nil {
+		return nil, err
+	}
+	l.server = s
+	return s, nil
 }
 
-func draft(ctx context.Context, _ *mcp.CallToolRequest, r request) (*mcp.CallToolResult, response, error) {
+func (l *launcher) draft(ctx context.Context, _ *mcp.CallToolRequest, r civic.Request) (*mcp.CallToolResult, civic.Response, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
+	var out civic.Response
 	if strings.TrimSpace(r.Question) == "" || (r.Law == "") != (r.Article == "") {
-		return nil, response{}, errors.New("provide a question and pair law with article")
+		return nil, out, errors.New("provide a question and pair law with article")
 	}
-	if err := prepare(ctx); err != nil {
-		return nil, response{}, fmt.Errorf("prepare Copilot runtime: %w", err)
-	}
-	args := []string{"run", ".", "-skill", r.Skill, "-law", r.Law, "-article", r.Article}
-	for _, source := range r.Sources {
-		args = append(args, "-source", source)
-	}
-	// Keep the question a single positional argument, even for "save" or "wiki".
-	args = append(args, "--", r.Question)
-	cmd := exec.CommandContext(ctx, "go", args...)
-	cmd.Stderr = os.Stderr
-	out, err := cmd.Output()
+	s, err := l.connect(ctx)
 	if err != nil {
-		return nil, response{}, fmt.Errorf("team failed; check runtime diagnostics: %w", err)
+		return nil, out, err
 	}
-	return nil, response{string(out), fmt.Sprintf("%x", sha256.Sum256(out))}, nil
+	result, err := s.CallTool(ctx, &mcp.CallToolParams{Name: "draft", Arguments: r})
+	if err != nil || result.IsError {
+		return result, out, err
+	}
+	data, err := json.Marshal(result.StructuredContent)
+	if err == nil {
+		err = json.Unmarshal(data, &out)
+	}
+	return nil, out, err
 }
 
 func main() {
-	server := mcp.NewServer(&mcp.Implementation{Name: "civic", Version: "1"}, nil)
-	mcp.AddTool(server, &mcp.Tool{Name: "draft", Description: "Run the Korean civic research team. Creates a local draft only. Never saves to the wiki or commits."}, draft)
-	if err := server.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
+	var l launcher
+	err := civic.Serve(context.Background(), l.draft)
+	if l.server != nil {
+		err = errors.Join(err, l.server.Close())
+	}
+	if err != nil {
 		log.Fatal(err)
 	}
 }

@@ -13,7 +13,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/luncliff/politics-agents/internal/civic"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 var (
@@ -106,16 +110,24 @@ type report struct {
 	Limits         string
 }
 
-func render(raw string, sources []source) ([]byte, error) {
+func stripFence(raw string) string {
+	return strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(raw), "```json"), "```"))
+}
+
+func parseReport(raw string) (report, error) {
 	var r report
-	raw = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(raw), "```json"), "```"))
+	raw = stripFence(raw)
 	if err := json.Unmarshal([]byte(raw), &r); err != nil {
-		return nil, fmt.Errorf("editor response: %w", err)
+		return r, fmt.Errorf("editor response: %w", err)
 	}
 	if !regexp.MustCompile(`[가-힣]`).MatchString(r.Title) || strings.ContainsAny(r.Title, "\r\n") ||
 		r.Facts == nil || strings.TrimSpace(r.Interpretation) == "" || strings.TrimSpace(r.Limits) == "" || strings.Contains(raw, "://") {
-		return nil, errors.New("invalid report structure or unverified URL")
+		return r, errors.New("invalid report structure or unverified URL")
 	}
+	return r, nil
+}
+
+func (r report) markdown(sources []source) ([]byte, error) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s\n\n## 사실\n\n", r.Title)
 	if len(r.Facts) == 0 {
@@ -168,19 +180,21 @@ func save(ctx context.Context, id string) error {
 }
 
 func run(ctx context.Context) error {
-	var sources []source
+	var r civic.Request
 	flag.Func("source", "reviewed Markdown filename under 보관함/결과 (repeatable)", func(name string) error {
-		s, err := loadSource(name)
-		if err == nil {
-			sources = append(sources, s)
-		}
-		return err
+		r.Sources = append(r.Sources, name)
+		return nil
 	})
-	skill := flag.String("skill", "", "research skill name")
-	law := flag.String("law", "", "Korean law name")
-	number := flag.String("article", "", "article number")
+	flag.StringVar(&r.Skill, "skill", "", "research skill name")
+	flag.StringVar(&r.Law, "law", "", "Korean law name")
+	flag.StringVar(&r.Article, "article", "", "article number")
 	flag.Parse()
-	query := strings.TrimSpace(strings.Join(flag.Args(), " "))
+	r.Question = strings.TrimSpace(strings.Join(flag.Args(), " "))
+	if len(os.Args) == 2 && os.Args[1] == "civic" {
+		var app application
+		err := civic.Serve(ctx, app.draft)
+		return errors.Join(err, app.close())
+	}
 	if len(os.Args) == 2 && os.Args[1] == "wiki" {
 		cmd, err := wikiCommand(ctx)
 		if err != nil {
@@ -197,52 +211,104 @@ func run(ctx context.Context) error {
 		}
 		return save(ctx, flag.Arg(1))
 	}
-	if query == "" || (*law == "") != (*number == "") {
-		return errors.New("usage: politics-agents [-source file] [-skill name] [-law name -article number] question | save SHA256")
+	var app application
+	_, out, err := app.draft(ctx, nil, r)
+	if err = errors.Join(err, app.close()); err != nil {
+		return err
+	}
+	fmt.Print(out.Draft)
+	return nil
+}
+
+func prepare(ctx context.Context, r civic.Request) (*assignment, error) {
+	if strings.TrimSpace(r.Question) == "" || (r.Law == "") != (r.Article == "") {
+		return nil, errors.New("usage: politics-agents [-source file] [-skill name] [-law name -article number] question | save SHA256")
 	}
 	location, err := os.ReadFile("location.txt")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if *law != "" {
-		if strings.ContainsAny(*law+*number, `/\<>?#:`+"\r\n") {
-			return errors.New("invalid law or article")
+	task := &assignment{Question: r.Question, Location: strings.TrimSpace(string(location)), Skill: r.Skill, Law: r.Law, Article: r.Article, Sources: []source{}}
+	if r.Skill != "" {
+		if !identifier.MatchString(r.Skill) || r.Skill == "team" {
+			return nil, errors.New("invalid research skill")
 		}
-		s, err := article(ctx, *law, *number)
+		task.guide, err = instructions(filepath.Join(".agents", "skills", r.Skill, "SKILL.md"))
 		if err != nil {
-			return err
+			return nil, err
 		}
-		sources = append(sources, s)
 	}
-	var prior string
+	for _, name := range r.Sources {
+		s, err := loadSource(name)
+		if err != nil {
+			return nil, err
+		}
+		task.Sources = append(task.Sources, s)
+	}
+	if r.Law != "" {
+		if strings.ContainsAny(r.Law+r.Article, `/\<>?#:`+"\r\n") {
+			return nil, errors.New("invalid law or article")
+		}
+		s, err := article(ctx, r.Law, r.Article)
+		if err != nil {
+			return nil, err
+		}
+		task.Sources = append(task.Sources, s)
+	}
 	if _, err := os.Stat(".wiki/wiki"); err == nil {
-		prior, err = wiki(ctx, "wiki_query", map[string]string{"query": query})
+		task.Prior, err = wiki(ctx, "wiki_query", map[string]string{"query": r.Question})
 		if err != nil {
-			return err
+			return nil, err
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
+		return nil, err
 	}
-	input, err := json.Marshal(map[string]any{"question": query, "location": strings.TrimSpace(string(location)), "sources": sources, "priorWiki": prior})
-	if err != nil {
-		return err
+	return task, nil
+}
+
+type application struct {
+	mu          sync.Mutex
+	runtime     *runtimeClient
+	coordinator *orchestrator
+}
+
+func (a *application) close() error {
+	if a.runtime == nil {
+		return nil
 	}
-	raw, err := research(ctx, string(input), *skill)
+	return errors.Join(a.coordinator.close(), a.runtime.client.Stop())
+}
+
+func (a *application) draft(ctx context.Context, _ *mcp.CallToolRequest, r civic.Request) (*mcp.CallToolResult, civic.Response, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	var out civic.Response
+	task, err := prepare(ctx, r)
 	if err != nil {
-		return err
+		return nil, out, err
 	}
-	data, err := render(raw, sources)
+	a.mu.Lock()
+	if a.runtime == nil {
+		a.runtime, err = startRuntime(ctx)
+		if err == nil {
+			a.coordinator = newOrchestrator(a.runtime.open)
+		}
+	}
+	a.mu.Unlock()
 	if err != nil {
-		return err
+		return nil, out, err
+	}
+	data, err := a.coordinator.run(ctx, task)
+	if err != nil {
+		return nil, out, err
 	}
 	id := digest(data)
 	path := filepath.Join(".copilot", "drafts", id+".md")
 	if err := cache(path, data); err != nil {
-		return err
+		return nil, out, err
 	}
-	fmt.Print(string(data))
 	fmt.Fprintln(os.Stderr, "draft:", path)
-	return nil
+	return nil, civic.Response{Draft: string(data), SHA256: id}, nil
 }
 
 func main() {
