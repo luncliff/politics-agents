@@ -1,19 +1,19 @@
 package main
 
 import (
+	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/luncliff/politics-agents/internal/civic"
@@ -24,6 +24,7 @@ var (
 	kst         = time.FixedZone("KST", 9*3600)
 	identifier  = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 	hashPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
+	koreanTitle = regexp.MustCompile(`[가-힣]`)
 )
 
 type source struct {
@@ -33,8 +34,6 @@ type source struct {
 	Hash        string `json:"content_sha256"`
 	Text        string `json:"text"`
 }
-
-func digest(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
 
 func writeNew(path string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -56,7 +55,7 @@ func cache(path string, data []byte) error {
 		if readErr != nil {
 			return readErr
 		}
-		if digest(old) == digest(data) {
+		if bytes.Equal(old, data) {
 			return nil
 		}
 	}
@@ -120,7 +119,7 @@ func parseReport(raw string) (report, error) {
 	if err := json.Unmarshal([]byte(raw), &r); err != nil {
 		return r, fmt.Errorf("editor response: %w", err)
 	}
-	if !regexp.MustCompile(`[가-힣]`).MatchString(r.Title) || strings.ContainsAny(r.Title, "\r\n") ||
+	if !koreanTitle.MatchString(r.Title) || strings.ContainsAny(r.Title, "\r\n") ||
 		r.Facts == nil || strings.TrimSpace(r.Interpretation) == "" || strings.TrimSpace(r.Limits) == "" || strings.Contains(raw, "://") {
 		return r, errors.New("invalid report structure or unverified URL")
 	}
@@ -128,7 +127,7 @@ func parseReport(raw string) (report, error) {
 }
 
 func (r report) markdown(sources []source) ([]byte, error) {
-	var b strings.Builder
+	var b bytes.Buffer
 	fmt.Fprintf(&b, "# %s\n\n## 사실\n\n", r.Title)
 	if len(r.Facts) == 0 {
 		b.WriteString("확인된 사실 없음.\n")
@@ -150,7 +149,7 @@ func (r report) markdown(sources []source) ([]byte, error) {
 	for i, s := range sources {
 		fmt.Fprintf(&b, "\n- 근거 %d: %s · <%s> · collected_at: %s · content_sha256: %s\n", i+1, s.Label, s.URL, s.CollectedAt, s.Hash)
 	}
-	return []byte(b.String()), nil
+	return b.Bytes(), nil
 }
 
 func save(ctx context.Context, id string) error {
@@ -161,7 +160,7 @@ func save(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if digest(data) != id || !strings.HasPrefix(string(data), "# ") {
+	if civic.Digest(data) != id || !bytes.HasPrefix(data, []byte("# ")) {
 		return errors.New("draft changed or invalid")
 	}
 	title, body, _ := strings.Cut(string(data[2:]), "\n")
@@ -190,11 +189,6 @@ func run(ctx context.Context) error {
 	flag.StringVar(&r.Article, "article", "", "article number")
 	flag.Parse()
 	r.Question = strings.TrimSpace(strings.Join(flag.Args(), " "))
-	if len(os.Args) == 2 && os.Args[1] == "civic" {
-		var app application
-		err := civic.Serve(ctx, app.draft)
-		return errors.Join(err, app.close())
-	}
 	if len(os.Args) == 2 && os.Args[1] == "wiki" {
 		cmd, err := wikiCommand(ctx)
 		if err != nil {
@@ -203,15 +197,19 @@ func run(ctx context.Context) error {
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 		return cmd.Run()
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	defer cancel()
 	if len(os.Args) > 1 && os.Args[1] == "save" {
 		if flag.NArg() != 2 {
 			return errors.New("usage: politics-agents save SHA256")
 		}
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		defer cancel()
 		return save(ctx, flag.Arg(1))
 	}
-	var app application
+	app := newApplication(nil)
+	if len(os.Args) == 2 && os.Args[1] == "civic" {
+		err := civic.Serve(ctx, app.draft)
+		return errors.Join(err, app.close())
+	}
 	_, out, err := app.draft(ctx, nil, r)
 	if err = errors.Join(err, app.close()); err != nil {
 		return err
@@ -221,8 +219,8 @@ func run(ctx context.Context) error {
 }
 
 func prepare(ctx context.Context, r civic.Request) (*assignment, error) {
-	if strings.TrimSpace(r.Question) == "" || (r.Law == "") != (r.Article == "") {
-		return nil, errors.New("usage: politics-agents [-source file] [-skill name] [-law name -article number] question | save SHA256")
+	if err := r.Validate(); err != nil {
+		return nil, err
 	}
 	location, err := os.ReadFile("location.txt")
 	if err != nil {
@@ -266,20 +264,51 @@ func prepare(ctx context.Context, r civic.Request) (*assignment, error) {
 	return task, nil
 }
 
-type application struct {
-	mu          sync.Mutex
-	runtime     *runtimeClient
-	coordinator *orchestrator
+type application chan *orchestrator
+
+func newApplication(o *orchestrator) application {
+	a := make(application, 1)
+	a <- o
+	return a
 }
 
-func (a *application) close() error {
-	if a.runtime == nil {
+func (a application) close() error {
+	o, ok := <-a
+	if !ok {
 		return nil
 	}
-	return errors.Join(a.coordinator.close(), a.runtime.client.Stop())
+	close(a)
+	if o == nil {
+		return nil
+	}
+	return o.close()
 }
 
-func (a *application) draft(ctx context.Context, _ *mcp.CallToolRequest, r civic.Request) (*mcp.CallToolResult, civic.Response, error) {
+// A request owns the coordinator from first startup through the last revision.
+func (a application) run(ctx context.Context, task *assignment) ([]byte, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case o, ok := <-a:
+		if !ok {
+			return nil, errors.New("application closed")
+		}
+		defer func() { a <- o }()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if o == nil {
+			runtime, err := startRuntime(ctx)
+			if err != nil {
+				return nil, err
+			}
+			o = newOrchestrator(runtime)
+		}
+		return o.run(ctx, task)
+	}
+}
+
+func (a application) draft(ctx context.Context, _ *mcp.CallToolRequest, r civic.Request) (*mcp.CallToolResult, civic.Response, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	var out civic.Response
@@ -287,27 +316,16 @@ func (a *application) draft(ctx context.Context, _ *mcp.CallToolRequest, r civic
 	if err != nil {
 		return nil, out, err
 	}
-	a.mu.Lock()
-	if a.runtime == nil {
-		a.runtime, err = startRuntime(ctx)
-		if err == nil {
-			a.coordinator = newOrchestrator(a.runtime.open)
-		}
-	}
-	a.mu.Unlock()
+	data, err := a.run(ctx, task)
 	if err != nil {
 		return nil, out, err
 	}
-	data, err := a.coordinator.run(ctx, task)
-	if err != nil {
-		return nil, out, err
-	}
-	id := digest(data)
+	id := civic.Digest(data)
 	path := filepath.Join(".copilot", "drafts", id+".md")
 	if err := cache(path, data); err != nil {
 		return nil, out, err
 	}
-	fmt.Fprintln(os.Stderr, "draft:", path)
+	slog.InfoContext(ctx, "draft", "path", path)
 	return nil, civic.Response{Draft: string(data), SHA256: id}, nil
 }
 

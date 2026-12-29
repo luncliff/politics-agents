@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -20,19 +19,31 @@ type decision struct {
 }
 
 type orchestrator struct {
+	provider  sessionProvider
 	workers   map[string]*agent
+	analysts  []string
 	wg        sync.WaitGroup
-	slot      chan struct{}
 	requestID uint64
-	closed    bool
 }
 
-func newOrchestrator(open openSession) *orchestrator {
-	o := &orchestrator{workers: make(map[string]*agent), slot: make(chan struct{}, 1)}
-	for _, r := range []role{o, researcher{}, reviewer{}, editor{}} {
-		o.workers[r.name()] = &agent{role: r, open: open}
+func newOrchestrator(provider sessionProvider) *orchestrator {
+	o := &orchestrator{provider: provider, workers: make(map[string]*agent)}
+	for _, r := range []role{o, editor{}, researcher{}, reviewer{}} {
+		o.workers[r.name()] = &agent{role: r}
+		if r.name() != o.name() && r.name() != "editor" {
+			o.analysts = append(o.analysts, r.name())
+		}
 	}
 	return o
+}
+
+func (o *orchestrator) worker(name string) *agent {
+	a := o.workers[name]
+	if a.inbox == nil {
+		a.inbox = make(chan message)
+		o.wg.Go(func() { a.serve(o.provider) })
+	}
+	return a
 }
 
 func (*orchestrator) name() string { return "orchestrator" }
@@ -46,73 +57,62 @@ func (o *orchestrator) prompt(h handoff) (string, error) {
 		}
 		h.Feedback = ""
 	}
-	var names []string
-	for name := range o.workers {
-		if name != o.name() && name != "editor" {
-			names = append(names, name)
-		}
-	}
-	slices.Sort(names)
 	return encode(phase+` Return only JSON: {"done":false,"roles":[],"feedback":""}. roles is a subset of `+
-		strings.Join(names, ", ")+`. Use [] for editor-only work or completion. Do not request tools.`, h)
+		strings.Join(o.analysts, ", ")+`. Use [] for editor-only work or completion. Do not request tools.`, h)
 }
 
 func (o *orchestrator) close() error {
-	o.slot <- struct{}{}
-	defer func() { <-o.slot }()
-	if o.closed {
-		return nil
-	}
-	o.closed = true
 	for _, a := range o.workers {
 		if a.inbox != nil {
 			close(a.inbox)
 		}
 	}
 	o.wg.Wait()
-	var err error
-	for _, a := range o.workers {
-		err = errors.Join(err, a.err)
-	}
-	return err
+	return o.provider.stop()
 }
 
-// Each dispatched message has one reply. Drain the entire wave before mutating the handoff.
-func (o *orchestrator) dispatch(ctx context.Context, h handoff, roles ...string) (map[string]string, error) {
+func (o *orchestrator) analyze(ctx context.Context, h handoff, roles []string) error {
+	if len(roles) == 0 {
+		return ctx.Err()
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	replies := make(chan result, len(roles))
+	// Only the coordinator and editor see notes. Analysts can finish in any order.
+	input := handoff{requestID: h.requestID, Task: h.Task, Feedback: h.Feedback}
 	for _, name := range roles {
-		o.workers[name].submit(&o.wg, message{ctx, h, replies})
+		o.worker(name).inbox <- message{ctx, input, replies}
 	}
-	notes := make(map[string]string, len(roles))
 	var err error
 	for range roles {
 		r := <-replies
-		if r.err != nil && err == nil {
-			err = r.err
+		if r.err != nil {
+			err = errors.Join(err, r.err)
 			cancel()
+			continue
 		}
-		notes[r.role] = r.text
+		h.Notes[r.role] = r.text
 	}
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return notes, ctx.Err()
+	return ctx.Err()
 }
 
 func (o *orchestrator) decide(ctx context.Context, h handoff) (decision, error) {
-	replies, err := o.dispatch(ctx, h, o.name())
+	raw, err := o.worker(o.name()).ask(ctx, h)
 	if err != nil {
 		return decision{}, err
 	}
 	var d decision
-	raw := stripFence(replies[o.name()])
-	if err := json.Unmarshal([]byte(raw), &d); err != nil || d.Done == nil || d.Roles == nil {
+	if err := json.Unmarshal([]byte(stripFence(raw)), &d); err != nil {
+		return d, fmt.Errorf("orchestrator response: %w", err)
+	}
+	if d.Done == nil || d.Roles == nil {
 		return d, errors.New("invalid orchestrator response")
 	}
 	for i, name := range d.Roles {
-		if o.workers[name] == nil || name == o.name() || name == "editor" || slices.Contains(d.Roles[:i], name) {
+		if !slices.Contains(o.analysts, name) || slices.Contains(d.Roles[:i], name) {
 			return d, errors.New("invalid or duplicate analysis role")
 		}
 	}
@@ -126,17 +126,7 @@ func (o *orchestrator) decide(ctx context.Context, h handoff) (decision, error) 
 	return d, nil
 }
 
-// Serialize independent assignments, not the parallel analyses within each assignment.
 func (o *orchestrator) run(ctx context.Context, task *assignment) ([]byte, error) {
-	select {
-	case o.slot <- struct{}{}:
-		defer func() { <-o.slot }()
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-	if o.closed {
-		return nil, errors.New("orchestrator closed")
-	}
 	o.requestID++
 	h := handoff{requestID: o.requestID, Task: task, Notes: make(map[string]string)}
 	d, err := o.decide(ctx, h)
@@ -151,16 +141,14 @@ func (o *orchestrator) run(ctx context.Context, task *assignment) ([]byte, error
 	}
 	for range maxDrafts {
 		h.Feedback = d.Feedback
-		notes, err := o.dispatch(ctx, h, d.Roles...)
+		if err := o.analyze(ctx, h, d.Roles); err != nil {
+			return nil, err
+		}
+		edited, err := o.worker("editor").ask(ctx, h)
 		if err != nil {
 			return nil, err
 		}
-		maps.Copy(h.Notes, notes)
-		edited, err := o.dispatch(ctx, h, "editor")
-		if err != nil {
-			return nil, err
-		}
-		r, validation := parseReport(edited["editor"])
+		r, validation := parseReport(edited)
 		var body []byte
 		if validation == nil {
 			body, validation = r.markdown(task.Sources)

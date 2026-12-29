@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sync"
+	"strings"
 )
 
 type assignment struct {
@@ -34,11 +34,13 @@ type role interface {
 }
 
 func encode(instruction string, data any) (string, error) {
-	b, err := json.Marshal(data)
-	if err != nil {
+	var b strings.Builder
+	b.WriteString(instruction)
+	b.WriteByte('\n')
+	if err := json.NewEncoder(&b).Encode(data); err != nil {
 		return "", err
 	}
-	return instruction + "\n" + string(b), nil
+	return strings.TrimSuffix(b.String(), "\n"), nil
 }
 
 type researcher struct{}
@@ -77,59 +79,54 @@ type result struct {
 	err  error
 }
 
-type openSession func(context.Context, string) (session, error)
-
-// The mailbox goroutine alone touches its session. The caller owns the inbox.
+// Only the mailbox goroutine owns the session.
 type agent struct {
 	role
-	inbox     chan message
-	open      openSession
-	session   session
-	requestID uint64
-	err       error // read only after Wait
+	inbox chan message
 }
 
-func (a *agent) submit(wg *sync.WaitGroup, m message) {
-	if a.inbox == nil {
-		a.inbox = make(chan message)
-		wg.Go(a.serve)
+func (a *agent) ask(ctx context.Context, h handoff) (string, error) {
+	reply := make(chan result)
+	a.inbox <- message{ctx, h, reply}
+	r := <-reply
+	if r.err != nil {
+		return "", r.err
 	}
-	a.inbox <- m
+	return r.text, ctx.Err()
 }
 
-func (a *agent) serve() {
+func (a *agent) serve(provider sessionProvider) {
+	var s session
+	var requestID uint64
 	for m := range a.inbox {
-		text, err := a.handle(m.ctx, m.input)
-		if err != nil {
-			if a.session != nil {
-				err = errors.Join(err, a.session.close())
-				a.session = nil
-			}
-			err = fmt.Errorf("%s: %w", a.name(), err)
+		out := result{role: a.name(), err: m.ctx.Err()}
+		if out.err != nil {
+			m.reply <- out
+			continue
 		}
-		m.reply <- result{a.name(), text, err}
+		prompt, err := a.prompt(m.input)
+		if err != nil {
+			out.err = fmt.Errorf("%s prompt: %w", out.role, err)
+			m.reply <- out
+			continue
+		}
+		switch {
+		case s == nil:
+			s, err = provider.open(m.ctx, out.role)
+		case requestID != m.input.requestID:
+			err = s.reset(m.ctx)
+		}
+		if err == nil {
+			requestID = m.input.requestID
+			out.text, err = s.send(m.ctx, prompt)
+		}
+		if err != nil {
+			if s != nil {
+				err = errors.Join(err, s.close())
+				s = nil
+			}
+			out.err = fmt.Errorf("%s: %w", out.role, err)
+		}
+		m.reply <- out
 	}
-	if a.session != nil {
-		a.err = a.session.close()
-	}
-}
-
-func (a *agent) handle(ctx context.Context, h handoff) (string, error) {
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	prompt, err := a.prompt(h)
-	if err != nil {
-		return "", err
-	}
-	if a.session == nil {
-		a.session, err = a.open(ctx, a.name())
-	} else if a.requestID != h.requestID {
-		err = a.session.reset(ctx)
-	}
-	if err != nil {
-		return "", err
-	}
-	a.requestID = h.requestID
-	return a.session.send(ctx, prompt)
 }

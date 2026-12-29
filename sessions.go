@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,11 @@ import (
 	copilot "github.com/microsoft/copilot-sdk/go/v2"
 	"github.com/microsoft/copilot-sdk/go/v2/rpc"
 )
+
+type sessionProvider interface {
+	open(context.Context, string) (session, error)
+	stop() error
+}
 
 type session interface {
 	send(context.Context, string) (string, error)
@@ -24,6 +30,9 @@ type runtimeClient struct {
 	client *copilot.Client
 	model  string
 }
+
+// Client.Stop disconnects all remaining sessions under a shared deadline.
+func (r *runtimeClient) stop() error { return r.client.Stop() }
 
 func instructions(path string) (string, error) {
 	data, err := os.ReadFile(path)
@@ -43,8 +52,11 @@ func startRuntime(ctx context.Context) (*runtimeClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := json.Unmarshal(config, &settings); err != nil || settings.Model == "" {
-		return nil, errors.New("invalid Copilot model configuration")
+	if err := json.Unmarshal(config, &settings); err != nil {
+		return nil, fmt.Errorf("Copilot model configuration: %w", err)
+	}
+	if strings.TrimSpace(settings.Model) == "" {
+		return nil, errors.New("missing Copilot model")
 	}
 	home, err := filepath.Abs(".copilot")
 	if err != nil {
@@ -83,19 +95,29 @@ func (r *runtimeClient) open(ctx context.Context, role string) (session, error) 
 	if err != nil {
 		return nil, err
 	}
-	fmt.Fprintln(os.Stderr, role, "opened", r.model)
-	return &copilotSession{s, role}, nil
+	logger := slog.With("role", role)
+	logger.InfoContext(ctx, "opened", "model", r.model)
+	return &copilotSession{s, logger}, nil
 }
 
 type copilotSession struct {
-	s    *copilot.Session
-	role string
+	s   *copilot.Session
+	log *slog.Logger
 }
 
-func (c *copilotSession) send(ctx context.Context, prompt string) (string, error) {
-	fmt.Fprintln(os.Stderr, time.Now().Format(time.RFC3339), c.role, "start")
-	event, err := c.s.SendAndWait(ctx, copilot.MessageOptions{Prompt: prompt})
+func (c *copilotSession) send(ctx context.Context, prompt string) (text string, err error) {
+	start := time.Now()
+	c.log.InfoContext(ctx, "start")
+	defer func() {
+		if err != nil {
+			c.log.ErrorContext(ctx, "failed", "elapsed", time.Since(start))
+		} else {
+			c.log.InfoContext(ctx, "done", "elapsed", time.Since(start))
+		}
+	}()
+	event, err := c.s.SendPromptAndWait(ctx, prompt)
 	if err != nil {
+		// Canceling SendPromptAndWait stops waiting, not the in-flight turn.
 		if ctx.Err() != nil {
 			stop, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -110,7 +132,6 @@ func (c *copilotSession) send(ctx context.Context, prompt string) (string, error
 	if !ok || strings.TrimSpace(msg.Content) == "" {
 		return "", errors.New("missing assistant message")
 	}
-	fmt.Fprintln(os.Stderr, time.Now().Format(time.RFC3339), c.role, "done")
 	return msg.Content, nil
 }
 

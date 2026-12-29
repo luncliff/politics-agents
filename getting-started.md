@@ -63,7 +63,7 @@ go run . -skill track-transit -source '2026-05 경기도 성남시 버스 노선
 
 런타임을 포함한 실행 파일은 `go build .`로 만든다. Windows에서는 위 예시의 `go run .`을 `.\politics-agents.exe`로 바꾼다. 실행 파일도 역할 지침과 설정을 읽으므로 저장소 루트에서 실행한다.
 
-터미널에서는 표준 오류에 역할별 세션 생성(`opened`), 요청 시작과 종료(`start`, `done`), 저장 경로(`draft:`)가 표시된다. 표준 출력에는 초안만 나온다.
+터미널에서 초안을 만들면 표준 출력에는 초안만 나온다. 표준 오류의 `role`로 역할을 구분한다. `opened`는 새 세션, `start`는 모델 호출 시작을 뜻한다. `done` 또는 `failed`에는 소요 시간(`elapsed`)이 표시된다. 저장 경로는 `draft`의 `path`에서 확인한다.
 
 ## 검토한 답을 지식으로 남기기
 

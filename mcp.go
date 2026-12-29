@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/luncliff/politics-agents/internal/civic"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -40,7 +41,7 @@ func wikiCommand(ctx context.Context) (*exec.Cmd, error) {
 		if err != nil {
 			return nil, err
 		}
-		if digest(data) != wikiHash {
+		if civic.Digest(data) != wikiHash {
 			return nil, errors.New("downloaded LLM Wiki checksum mismatch")
 		}
 		if err := writeNew(path, data); err != nil && !errors.Is(err, os.ErrExist) {
@@ -53,7 +54,7 @@ func wikiCommand(ctx context.Context) (*exec.Cmd, error) {
 	if err != nil {
 		return nil, err
 	}
-	if digest(data) != wikiHash {
+	if civic.Digest(data) != wikiHash {
 		return nil, errors.New("cached LLM Wiki checksum mismatch")
 	}
 	return exec.CommandContext(ctx, "node", path), nil
@@ -168,7 +169,11 @@ func articleSource(text, law, number string, now time.Time) (source, error) {
 			URL string `json:"github_url"`
 		}
 	}
-	if err := json.Unmarshal([]byte(text), &result); err != nil || result.Kind != "laws.article" ||
+	data := []byte(text)
+	if err := json.Unmarshal(data, &result); err != nil {
+		return source{}, fmt.Errorf("decode Legalize KR article: %w", err)
+	}
+	if result.Kind != "laws.article" ||
 		result.Status != "active" || result.Content == "" || !strings.HasPrefix(result.Source.URL, "https://github.com/legalize-kr/") {
 		return source{}, errors.New("expected an active Legalize KR article with a source link")
 	}
@@ -182,8 +187,8 @@ func articleSource(text, law, number string, now time.Time) (source, error) {
 			label += " · 로컬 복제본 기준, 이후 개정 미확인"
 		}
 	}
-	hash := digest([]byte(text))
-	if err := cache(filepath.Join(".copilot", "sources", hash+".json"), []byte(text)); err != nil {
+	hash := civic.Digest(data)
+	if err := cache(filepath.Join(".copilot", "sources", hash+".json"), data); err != nil {
 		return source{}, err
 	}
 	return source{URL: result.Source.URL, Text: result.Content, CollectedAt: now.Format(time.RFC3339), Hash: hash, Label: label}, nil

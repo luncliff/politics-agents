@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,12 +9,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/luncliff/politics-agents/internal/civic"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func TestSourceBoundaryAndCitation(t *testing.T) {
 	t.Chdir(t.TempDir())
-	header := "---\nsource_url: https://example.org/law\ncollected_at: 2026-12-30T00:00:00+09:00\ncontent_sha256: " + digest([]byte("law")) + "\n---\n"
+	header := "---\nsource_url: https://example.org/law\ncollected_at: 2026-12-30T00:00:00+09:00\ncontent_sha256: " + civic.Digest([]byte("law")) + "\n---\n"
 	if err := writeNew("보관함/결과/법령.md", []byte(header+"조례 제정 조문")); err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +43,7 @@ func TestSourceBoundaryAndCitation(t *testing.T) {
 	if err != nil || !strings.Contains(string(body), s.Hash) || !strings.Contains(string(body), "[근거 1](<"+s.URL+">)") {
 		t.Fatalf("missing evidence: %s, %v", body, err)
 	}
-	id := digest(body)
+	id := civic.Digest(body)
 	if err := writeNew(filepath.Join(".copilot", "drafts", id+".md"), append(body, '!')); err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestWikiRoundTrip(t *testing.T) {
 	defer cancel()
 	t.Chdir(t.TempDir())
 	body := []byte("# 조례 검토\n\n## 해석\n\n조례 검토 절차를 설계한다.\n")
-	id := digest(body)
+	id := civic.Digest(body)
 	if err := writeNew(filepath.Join(".copilot", "drafts", id+".md"), body); err != nil {
 		t.Fatal(err)
 	}
@@ -109,40 +109,35 @@ func TestLiveTeam(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	res, err := s.CallTool(ctx, &mcp.CallToolParams{Name: "draft", Arguments: map[string]string{
-		"question": "지방자치법 제28조에서 주민에게 의무를 부과하는 조례의 요건을 한 문장으로 설명해 줘.",
-		"law":      "지방자치법", "article": "제28조", "skill": "collect-ordinance",
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var out struct{ Draft, SHA256 string }
-	data, err := json.Marshal(res.StructuredContent)
-	if err != nil || res.IsError || json.Unmarshal(data, &out) != nil || !hashPattern.MatchString(out.SHA256) {
-		for _, c := range res.Content {
-			if msg, ok := c.(*mcp.TextContent); ok && res.IsError {
-				t.Log(msg.Text)
-			}
+	draft := func(r civic.Request) string {
+		t.Helper()
+		res, err := s.CallTool(ctx, &mcp.CallToolParams{Name: "draft", Arguments: r})
+		if err != nil {
+			t.Fatal(err)
 		}
-		t.Fatal("civic draft failed or returned invalid output")
-	}
-	saved, err := os.ReadFile(filepath.Join(".copilot", "drafts", out.SHA256+".md"))
-	if err != nil || string(saved) != out.Draft || digest(saved) != out.SHA256 || !strings.Contains(out.Draft, "[근거 1]") || !strings.Contains(out.Draft, "위임") {
-		t.Fatal("expected a persisted, cited answer about delegation")
-	}
-	t.Log("verified draft:", out.SHA256)
-	res, err = s.CallTool(ctx, &mcp.CallToolParams{Name: "draft", Arguments: map[string]string{
-		"question": "사실 주장은 넣지 말고 버스 정류장 이용 설문 문항 한 개만 작성해 줘.",
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err = json.Marshal(res.StructuredContent)
-	if err != nil || res.IsError || json.Unmarshal(data, &out) != nil || !strings.Contains(out.Draft, "버스") ||
-		strings.Contains(out.Draft, "지방자치법") || digest([]byte(out.Draft)) != out.SHA256 {
-		if res.IsError && len(res.Content) > 0 {
-			t.Log(res.Content[0])
+		if res.IsError {
+			t.Fatalf("civic draft failed: %v", res.Content)
 		}
+		out, err := civic.DecodeResponse(res)
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved, err := os.ReadFile(filepath.Join(".copilot", "drafts", out.SHA256+".md"))
+		if err != nil || string(saved) != out.Draft {
+			t.Fatalf("persisted draft mismatch: %v", err)
+		}
+		t.Log("verified draft:", out.SHA256)
+		return out.Draft
+	}
+	law := draft(civic.Request{
+		Question: "지방자치법 제28조에서 주민에게 의무를 부과하는 조례의 요건을 한 문장으로 설명해 줘.",
+		Law:      "지방자치법", Article: "제28조", Skill: "collect-ordinance",
+	})
+	if !strings.Contains(law, "[근거 1]") || !strings.Contains(law, "위임") {
+		t.Fatal("expected a cited answer about delegation")
+	}
+	survey := draft(civic.Request{Question: "사실 주장은 넣지 말고 버스 정류장 이용 설문 문항 한 개만 작성해 줘."})
+	if !strings.Contains(survey, "버스") || strings.Contains(survey, "지방자치법") {
 		t.Fatal("failed to handle an independent second question")
 	}
 }
