@@ -1,17 +1,19 @@
 # --- 자격증명·환경변수 ---
 .env
 .env.*
-!.env.example
 *.token
 *.pat
 *.key
 *.pem
 
-# --- Copilot CLI / hooks 로컬 산출물 ---
+# --- Copilot 세션과 Go 빌드 산출물 ---
 .copilot/
-!.copilot/.gitkeep
-.github/hooks/logs/
-!.github/hooks/logs/.gitkeep
+/.cache/
+/.github/copilot/settings.local.json
+/politics-agents
+/politics-agents.exe
+/zcopilot*
+/.wiki/raw/
 
 # --- 수집 산출물 (대용량) ---
 보관함/다운로드/**
@@ -22,8 +24,6 @@
 !보관함/결과/.gitkeep
 !보관함/결과/**/*.md
 !보관함/결과/**/*.jsonl
-# Nemotron-Personas-Korea: AGENTS.md 예외 규칙처럼 원본 식별용 서비스 경로는 영문 유지, parquet 원본은 커밋 금지
-보관함/다운로드/huggingface.co/datasets/nvidia/Nemotron-Personas-Korea/**/*.parquet
 
 # --- 외부 데이터 저장소 ---
 보관함/legalize-kr/
@@ -31,24 +31,12 @@
 보관함/admrule-kr/
 보관함/ordinance-kr/
 
-# --- Python (uv) ---
+# --- 외부 도구 ---
 .venv/
-__pycache__/
-*.py[cod]
-*.egg-info/
-.pytest_cache/
-.ruff_cache/
-.mypy_cache/
-
-# --- Node ---
 node_modules/
-dist/
-build/
 *.log
 .npm/
-
-# --- VS Code 사용자별 ---
-.vscode/*.local.json
+.vscode/
 
 # --- OS ---
 .DS_Store

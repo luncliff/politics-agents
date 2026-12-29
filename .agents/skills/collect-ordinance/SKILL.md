@@ -54,7 +54,7 @@ argument-hint: "<지자체명> [조례명|주제|최신목록]"
 
 **Tier 2 — `legalize-kr` MCP** (로컬에 데이터가 없을 때)
 
-- `ordinances_search`, `ordinances_get`으로 조례 본문·메타 조회.
+- `ordinances_list`, `ordinances_get`으로 조례 목록·본문·메타데이터를 조회한다.
 - MCP가 미설정이거나 결과가 부족하면 Tier 3으로 진행.
 
 **Tier 3 — 외부 웹 소스**

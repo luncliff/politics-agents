@@ -1,148 +1,68 @@
-# politics-agents
+# 한국 사회·정치 조사팀
 
-대한민국 지방정치에 참여하려는 시민을 위한 다중 에이전트 도구 모음.
+GitHub Copilot CLI(명령줄 도구)에서 `/team` 뒤에 질문이나 만들 문서를 적는다. 조사자와 검토자가 서로의 결론을 보지 않고 작업한다. 편집자가 두 결과를 대조해 한국어 초안을 만든다. 검토한 초안만 위키에 넣고 Git으로 관리한다.
 
-- 자료를 수집·정제해 인용 가능한 문서로 만들기(자산화)
-- GitHub Copilot CLI · VS Code Copilot Chat · Codex CLI · Claude Code에서 같은 자산을 공유
-- Google NotebookLM 연동으로 음성·Q&A 열람
+## 처음 실행하기
 
-모든 자격증명·캐시·결과물은 로컬에 남고 외부로 자동 전송되지 않습니다. 전역 설치가 필요하면 항상 동의를 먼저 묻습니다.
+Git, [GitHub Copilot CLI](https://docs.github.com/copilot/how-tos/set-up/install-copilot-cli) 이용 권한과 로그인, [Go 1.26 이상](go.mod)이 필요하다. 위키와 Playwright는 Node.js 20 이상, 법령과 NotebookLM은 `uvx`를 사용한다. 저장소에는 Go 코드만 둔다. 외부 도구의 실행 환경은 별도다.
 
-## How To
-
-### Setup
-
-사전 준비:
-
-| 항목 | Windows | macOS |
-| --- | --- | --- |
-| Git | `winget install Git.Git` | `brew install git` |
-| VS Code | `winget install Microsoft.VisualStudioCode` | `brew install --cask visual-studio-code` |
-| PowerShell 7 | `winget install Microsoft.PowerShell` | (불필요) |
-
-저장소를 받고 환경 설정 스크립트를 실행합니다. 스크립트는 무엇을 설치할지 보여주고 동의를 받습니다. 미리 보려면 `-DryRun` / `--dry-run`.
-
-```pwsh
-# Windows (PowerShell 7)
+```powershell
 git clone https://github.com/luncliff/politics-agents.git
 cd politics-agents
-pwsh -ExecutionPolicy Bypass -File scripts/setup.ps1
-```
-
-```zsh
-# macOS (zsh)
-git clone https://github.com/luncliff/politics-agents.git
-cd politics-agents
-zsh scripts/setup.sh
-```
-
-설치 후보: Node 24 LTS, `gh`, `@github/copilot`, [`uv`](https://docs.astral.sh/uv/), (선택) Java 11+, Rancher Desktop. `보관함/legalize-kr` 등 연관 저장소는 shallow clone으로 준비됩니다. GitHub CLI 로그인은 `gh auth login`.
-
-### Use with Copilot CLI
-
-```pwsh
+$env:COPILOT_HOME = "$PWD\.copilot"
 copilot
-copilot --continue
 ```
 
-세션 시작 시 정책 배너가 출력되고, 위험 명령은 차단/경고됩니다. `chat.tools.urls.autoApprove` · `chat.tools.terminal.autoApprove` 화이트리스트는 VS Code와 공유됩니다.
+인증을 요구하면 같은 환경에서 `copilot login`을 실행한다. [프로젝트 설정](.github/copilot/settings.json)과 [도구 목록](.mcp.json)을 검토한 뒤 폴더를 신뢰한다. 기본 모델은 **MAI 2 Code Flash**(`mai-code-2-flash`)다. `/skills list`로 `team`을 확인한다.
 
-자주 쓰는 호출:
-
-```pwsh
-copilot --model=auto --allow-all-urls --add-dir . --prompt "/find-night-clinic with current location.txt"
+```text
+/team 지방자치법 제28조를 근거로 조례안 검토표를 만들어 줘.
+/team 기존 버스 노선 관리 권한 자료로 성남시와 경기도의 역할을 비교해 줘.
+/team 분당구 버스 이용 실태를 조사할 설문 초안을 만들어 줘.
 ```
 
-### Release Tag
+[/team](.agents/skills/team/SKILL.md)은 [civic 서버](cmd/civic/main.go)의 `draft` 도구를 호출한다. 첫 실행 때 [Copilot SDK(소프트웨어 개발 도구)](https://github.com/microsoft/copilot-sdk/tree/go/v2.0.16/go)의 번들러로 해당 운영체제용 런타임을 받는다. 이후에는 같은 번들을 재사용한다. 도구 권한을 요청하면 전달할 자료를 확인한다. 팀 한 번에 모델 세션 세 개를 사용한다.
 
-Git tag는 HeadVer (`{head}.{yearweek}.{build}`) 형식을 사용합니다. 태그 문자열이 필요하면 LINE [headver](https://github.com/line/headver) 의 PowerShell 예제를 고정 commit raw URL로 임시 파일에 내려받아 실행합니다.
+## 터미널에서 직접 실행하기
 
-```pwsh
-$uri = "https://raw.githubusercontent.com/line/headver/6ed931631cfe18a17518271432abda293ae18228/examples/headver.ps1"
-$temp = Join-Path ([System.IO.Path]::GetTempPath()) ("headver-{0}.ps1" -f [guid]::NewGuid().ToString("N"))
-try {
-    Invoke-WebRequest -Uri $uri -OutFile $temp -ErrorAction Stop
-    pwsh -NoProfile -File $temp -Head 0 -Build 0
-} finally {
-    if (Test-Path $temp) {
-        Remove-Item $temp -Force
-    }
-}
+저장소 루트에서 실행한다. `go tool bundler`는 처음과 SDK 변경 때만 필요하다. `go build .`로 런타임을 포함한 실행 파일도 만들 수 있다. 실행 위치는 역할·설정·자료가 있는 저장소 루트다.
+
+```powershell
+go tool bundler
+go run . -law 지방자치법 -article 제28조 -- '법률의 위임이 필요한 경우만 정리해 줘.'
+go run . -skill track-transit -source '2026-05 경기도 성남시 버스 노선 관리 권한 구조.md' -- '제10조의 노선 변경 절차를 요약해 줘.'
 ```
 
-새 tag를 원격에 push하면 GitHub Actions가 같은 이름의 prerelease를 자동 생성합니다.
-
-### Use with Codex CLI
-
-같은 워크스페이스의 `.claude/agents/`·`.claude/commands/`·`.agents/skills/`·`.vscode/mcp.json`을 그대로 사용합니다.
-
-1. 저장소 루트에서 Codex 세션을 시작합니다(워크스페이스 트러스트 필수).
-2. 첫 응답에서 [AGENTS.md](AGENTS.md)의 규칙(특히 citation·PII·destructive command 가드)을 따르는지 확인합니다.
-3. MCP 서버는 `.vscode/mcp.json` 정의를 그대로 사용하므로 Codex 측 자격증명만 별도 점검합니다.
-4. 세션 종료 직전 `write-retro` 스킬을 호출해 회고를 남깁니다.
-
-### Use with Claude Code
-
-- Subagents: `.claude/agents/*.md` (lawyer, ordinance, korea-gov-scraper, persona-panel, party-advisor)
-- Slash commands: `.claude/commands/*.md` (`/retro`, `/brief`, `/persona-review`, `/collect`, `/health`, `/diagnose-prompts`, `/improve-harness`, `/track-goals`)
-- Hooks: `.claude/settings.json` (SessionStart, Stop, PreToolUse Bash 가드)
-- MCP: `.mcp.json`
-
-상세 채널 설정은 [AGENTS.md](AGENTS.md)의 `채널별 설정` 섹션.
-
-### Copilot Agent Source
-
-GitHub Copilot은 `.claude/agents/*.md`와 `.claude/commands/*.md`를 공용 소스로 함께 활용합니다.
-
-### Use in VS Code
-
-1. `code .` 으로 워크스페이스 열기.
-2. 권장 확장 설치 알림이 뜨면 모두 설치.
-3. `Ctrl+Shift+P` → `Tasks: Run Task` 에서 작업 선택.
-
-| Task | 동작 |
+| 입력 | 팀이 사용하는 근거 |
 | --- | --- |
-| `civic: setup` | 환경 설정(또는 변경 후 재실행) |
-| `civic: copilot session continue` | Copilot CLI 세션 시작(정책 배너 포함) |
-| `civic: notebooklm login` | NotebookLM 브라우저 로그인/세션 갱신 |
-| `civic: notebooklm doctor` | NotebookLM CLI/MCP 상태 점검 |
-| `civic: notebooklm notebook list` | 연결된 NotebookLM 노트북 목록 조회 |
-| `civic: lint prompts/skills` | 프롬프트·스킬 형식 검사 |
-| `civic: auth-purge` | 자격증명·로컬 캐시 정리 |
-| `civic: fetch nemotron personas (download)` | Nemotron-Personas-Korea parquet 다운로드 |
-| `civic: sample nemotron panel (national 600)` | 전국 시민 페르소나 패널 600명 추출 |
-| `civic: sample nemotron panel (local from location.txt)` | 지역 시민 페르소나 패널 300명 추출 |
+| `-law`와 `-article` | Legalize KR의 `laws_article` 응답. [로컬 법령 저장소](보관함/AGENTS.md)가 있으면 우선 사용한다. 한국 기준 오늘 날짜와 파일 시행일을 대조하고 로컬 복제본 사용 여부를 근거에 표시한다. 조문별 시행일과 경과 규정은 별도 확인한다. |
+| `-source` | [결과 폴더](보관함/결과) 바로 아래의 검토한 Markdown 파일명. 여러 번 지정할 수 있다. [필수 메타데이터](보관함/AGENTS.md)와 본문 크기(최대 100,000바이트)를 검사한다. |
+| `-skill` | [분야별 스킬](.agents/skills) 하나의 조사 기준. 조사 세션에 실행 권한을 추가하지 않는다. |
+| 근거 없음 | 제안·설문·조사 설계를 작성한다. 확인된 사실을 새로 주장할 수 없다. |
 
-채팅창 자연어 예시:
+자료 수집은 대화 세션과 Go가 맡는다. [조사자](.github/agents/researcher.agent.md)와 [검토자](.github/agents/reviewer.agent.md)는 독립 세션에서 동시에 작업한다. [Go 조정 코드](team.go)가 채널로 두 결과를 받은 뒤 [편집자](.github/agents/editor.agent.md)를 실행한다. 한 세션이 실패하면 동료 세션을 취소하고 편집을 중단한다. 전체 제한 시간은 5분이다.
 
-- "최근 한 달치 OO시의회 본회의 회의록을 받아서 표결 결과 표로 정리해줘"
-- "이 조례안의 쟁점을 사실/해석으로 나눠 한 페이지 브리핑으로 만들어줘"
-- "/persona-review 보관함/결과/<문서경로> both 10"
+## 검토한 답을 지식으로 남기기
 
-위험한 명령(파일 삭제·외부 호출)은 확인 다이얼로그가 뜹니다. 같은 도메인을 한 번 허용하면 다음부터 자동 승인됩니다.
+1. 터미널에 나타난 `.copilot/drafts/<해시>.md`를 연다. [검사 코드](main.go)는 사실별 출처 번호와 근거 문구가 입력에 있는지 확인한다. 본문 행 번호는 메타데이터를 뺀 **입력 자료** 기준이다. 사실이 실제로 도출되는지, 자료가 최신인지, 개인정보가 없는지는 사람이 판단한다.
+2. 검토한 초안의 파일명에서 확장자를 뺀 64자리 해시를 아래 명령에 넣는다. 내용이 바뀌거나 같은 페이지가 이미 있으면 저장을 거부한다.
 
-## Result Locations
+   ```powershell
+   go run . save '검토한 초안의 64자리 해시'
+   ```
 
-| 폴더 | 내용 |
-| --- | --- |
-| `보관함/다운로드/` | 원본 그대로 (수정·삭제 금지) |
-| `보관함/결과/` | 사람이 읽기 좋은 정제 Markdown |
-| `보관함/양식/` | 공문서 양식 · 작성 지침 보관 |
-| `notebooks/<slug>/` | NotebookLM 업로드 묶음 |
-| `회고/` | 매 세션 회고 — 다음 사용 시 참고 |
+3. [LLM Wiki 공식 서버](https://github.com/microsoft/llmwiki/tree/504891fae83f796ecf3ab295413dc125c61d8d02/plugin)가 `.wiki/`를 초기화하고 한국어 페이지와 색인을 기록한다. 외부 서버가 생성하는 관리 파일과 색인 항목명은 영어다. 다음 질문부터 `wiki_query`로 검색한 결과를 참고한다. 과거 답변은 새 사실의 근거로 쓰지 않는다.
+4. `git status --short`로 변경을 확인한다. 검토한 위키 파일만 `git add`로 선택하고 `git diff --cached`를 읽은 뒤 직접 커밋한다.
 
-## Documentation
+VS Code 확장이 없어도 된다. [Go 연결 코드](mcp.go)가 공식 플러그인의 MCP(Model Context Protocol, 모델과 도구의 연결 규약) 서버를 내려받아 실행 전에 SHA-256을 확인한다. 위키 도구 중 검색·열람·점검만 대화 세션에 노출한다.
 
-| 대상 | 문서 |
-| --- | --- |
-| Agent 규칙 (저장소 전체) | [AGENTS.md](AGENTS.md) |
-| 문서 폴더 규칙 | [문서/AGENTS.md](문서/AGENTS.md) |
-| 채널별 설정 | [AGENTS.md](AGENTS.md) |
-| 보안 정책 | [SECURITY.md](SECURITY.md) |
-| 지역 참조 자료 | [문서/참고자료-경기도-성남시.md](문서/참고자료-경기도-성남시.md) |
+## 분야별 도구와 점검
 
-## License
+- [자료원 선택](문서/AGENTS.md) · [조례 수집](.agents/skills/collect-ordinance/SKILL.md) · [예산 추적](.agents/skills/track-budget/SKILL.md) · [NotebookLM](notebooks/README.md)
+- [성남시의회 회의록](.agents/skills/scrape-council-minutes/SKILL.md): Chrome이 있는 환경에서 `go run ./cmd/minutes records.jsonl`로 수집한다.
+- [합성 시민 패널](문서/nemotron-personas.md): `go run ./cmd/panel -local -size 10 -seed 42`로 같은 표본을 재현한다.
+- `go test ./...`는 기본적으로 모델을 호출하지 않는다. `TEST_WIKI=1`이면 공식 서버, `TEST_BROWSER=1`이면 Chrome으로 임시 자료를 검사한다. [자동 검사](.github/workflows/lint.yml)는 두 검사를 모두 실행한다.
+- `TEST_TEAM=1`에서 `go test -run TestLiveTeam -v .`를 실행하면 실제 Copilot 세션 세 개를 사용한다. [통합 검사](team_test.go)는 `civic`으로 지방자치법 제28조를 조사하고, 인용과 초안 해시를 대조한다. 위키에는 저장하지 않는다.
+- 인증·호출 제한·근거 오류는 [보안 및 장애 대응](SECURITY.md)을 따른다. 운영 규칙은 [AGENTS.md](AGENTS.md)에 있다.
 
-코드와 문서는 **CC0 1.0 Universal**(공공도메인 헌정). [LICENSE](LICENSE) 참조.
-HeadVer 계산에 쓰는 LINE `headver` PowerShell 예제 스크립트는 upstream Apache-2.0 라이선스를 따릅니다.
-수집된 정부 자료는 별도 라이선스(공공누리 등)를 따르며, 산출물에 출처를 명시합니다.
+코드와 자체 문서는 [CC0 1.0](LICENSE)을 적용한다. 외부 자료와 런타임은 각 공급자의 이용 조건을 따른다.

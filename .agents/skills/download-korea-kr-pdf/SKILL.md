@@ -1,6 +1,6 @@
 ---
 name: download-korea-kr-pdf
-description: "PDF를 내려받는다. korea.kr 웹페이지의 정책브리핑 전자책, 부처 간행물, pdf_enc.jsp 래퍼, customLayout_k.jsp 뷰어, viewer.jsp docData 응답을 따라 실제 PDF 바이트를 저장할 때 사용한다. Use when: korea.kr 페이지의 PDF 링크가 HTML 래퍼로 열리거나, 다운로드 URL만으로는 실제 파일이 보이지 않을 때."
+description: korea.kr의 정책브리핑 전자책·부처 간행물 링크가 뷰어로 열릴 때 실제 PDF 원본을 찾아 보존한다.
 argument-hint: "<korea.kr 페이지 URL> [대상 PDF 제목]"
 ---
 
@@ -75,7 +75,7 @@ korea.kr 계열 페이지에서 실제 PDF를 찾아 보존하고, 원본 출처
 - 파일 헤더가 `%PDF-`인지 확인한다.
 - 파일 크기가 비정상적으로 작지 않은지 확인한다.
 - `.meta.json`이 같은 이름으로 함께 존재하는지 확인한다.
-- 래퍼 HTML을 저장했다면 폐기하고 다시 받는다.
+- 보관한 HTML은 수정·삭제하지 않는다. 실제 PDF를 확인한 뒤 별도 파일로 저장한다.
 
 ## 실패 분기
 

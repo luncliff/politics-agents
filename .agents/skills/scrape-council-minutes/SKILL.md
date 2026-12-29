@@ -2,12 +2,11 @@
 name: scrape-council-minutes
 description: >
   동적 로딩(JavaScript 렌더링)을 사용하는 대한민국 지방의회·광역의회 누리집에서
-  browser 또는 Playwright 도구로 회의록 목록·회기유형·상세 본문 경로를 수집하고
+  Playwright로 회의록 목록·회기유형·상세 본문 경로를 수집하고
   검증 가능한 메타데이터와 함께 정리한다.
-  Use when: 성남시의회 등 지방의회에서 정례회/임시회 판별, 회기별 회의록 URL 수집,
+  성남시의회 등 지방의회에서 정례회/임시회 판별, 회기별 회의록 URL 수집,
   recordView key 추출, 대량 회의록 다운로드 입력(JSONL) 생성이 필요할 때.
 argument-hint: "<의회명> [연도|회기] [정례회|임시회|전체]"
-tools: [vscode, execute, read, agent, edit, search, web, browser, 'playwright/*', todo]
 ---
 
 # scrape-council-minutes
@@ -43,11 +42,6 @@ tools: [vscode, execute, read, agent, edit, search, web, browser, 'playwright/*'
 | diagnostics | object | 호출 수, 실패 수, 파싱 실패 수, 중복 제거 수 |
 | citations | array | URL, collected_at(KST), sha256 |
 
-## 0단계: 작업 모드
-
-- 응답/진행 로그는 caveman mode 사용.
-- 긴 설명 대신 상태 + 근거 + 다음 행동만 기록.
-
 ## 1단계: 진입점 식별
 
 우선 후보 URL 확인 (사례: 성남시의회):
@@ -65,7 +59,7 @@ tools: [vscode, execute, read, agent, edit, search, web, browser, 'playwright/*'
 
 ## 2단계: 트리/API 매핑 확보
 
-Playwright로 페이지의 스크립트/네트워크를 확인해 트리 lazy-load 엔드포인트를 고정한다.
+[성남시의회 회의록 자료](../../../문서/참고자료-성남시의회-회의록.md)와 공개 응답을 대조한다. 목록이 동적으로 열리면 Playwright의 `browser_click`과 `browser_snapshot`으로 회기·위원회·차수별 링크를 확인한다. 확인하지 못한 주소는 만들지 않는다.
 
 검증 항목:
 
@@ -84,7 +78,7 @@ Playwright로 페이지의 스크립트/네트워크를 확인해 트리 lazy-lo
 
 ## 3단계: 회기 목록 수집
 
-### fast path (권장)
+### 연도별 목록 우선 조회
 
 `sessionYearList` 응답으로 회기 목록 수집.
 
@@ -98,7 +92,7 @@ Playwright로 페이지의 스크립트/네트워크를 확인해 트리 lazy-lo
 
 `^제(?<session>\d+)회\[(?<sessionType>[^\]]+)\]\((?<start>\d{4}\.\d{2}\.\d{2}\.)\s*~\s*(?<end>\d{4}\.\d{2}\.\d{2}\.)\)$`
 
-### fallback path
+### 연도별 목록이 없을 때
 
 `late.do` 목록만 있을 때:
 
@@ -166,8 +160,8 @@ Playwright로 페이지의 스크립트/네트워크를 확인해 트리 lazy-lo
 ## 8단계: 호출/속도 정책
 
 1. robots.txt 선확인
-2. 호스트당 최소 1 req/sec
-3. 지수 백오프 재시도(5xx/429)
+2. 호스트당 초당 최대 1회 요청
+3. 호출 제한(429)이면 중단하고, 일시 오류(5xx)는 대기 시간을 늘려 재시도
 4. 동일 파라미터 API 결과 세션 캐시
 
 ## 9단계: 산출물 포맷
@@ -188,25 +182,9 @@ JSONL 레코드 권장 필드:
 - `label`
 - `source_page`
 
-## 10단계: 의사결정 트리
-
-```mermaid
-flowchart TD
-  A[Start] --> B{year.do/session.do usable?}
-  B -->|Yes| C[API mapping 확보]
-  B -->|No| D[late.do 목록 수집]
-  C --> E[session 목록 파싱]
-  D --> F[상세 샘플로 유형 역추론]
-  E --> G[세션 필터 적용]
-  F --> G
-  G --> H[committeeList]
-  H --> I[orderList]
-  I --> J[key 추출 + dedupe]
-  J --> K{샘플 상세 검증 통과?}
-  K -->|Yes| L[산출물 저장 + citation]
-  K -->|No| M[selector/API 재탐색]
-  M --> I
-```
+성남시의회는 한 줄에 `{"url":"https://www.sncouncil.go.kr/record/recordView.do?key=..."}` 형태로 실제 키를 넣는다.
+Chrome이 설치된 환경에서 `go run ./cmd/minutes records.jsonl`을 실행한다.
+[수집기](../../../cmd/minutes/main.go)는 중복 주소를 빼고 `robots.txt`와 본문 길이를 확인한다. `#canvas` 본문과 출처 메타데이터를 키별로 저장한다. 기존 원본과 다르면 중단한다.
 
 ## 실패 대응 표
 
@@ -215,7 +193,7 @@ flowchart TD
 | 회기유형 미검출 | title 포맷 변경 | 정규식 완화 + 원문 보관 |
 | orderList에 key 없음 | HTML 구조 변경 | href parser 교체, raw HTML 저장 |
 | 상세 본문 비어있음 | 렌더링 지연/selector 변경 | 대기 후 재조회, 컨테이너 재탐색 |
-| 호출 차단 | 과도한 빈도 | rate-limit 강화, 재시도 간격 증가 |
+| 호출 차단 | 과도한 빈도 | 즉시 중단하고 제한 조건 기록 |
 
 ## 완료 기준
 

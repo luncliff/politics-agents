@@ -43,7 +43,7 @@ description: 세션 목표를 선언하고 진행 상태를 추적. 세션 종�
 ## 상태 파일 형식
 
 ```markdown
-# Session Goals
+# 세션 목표
 
 updated: YYYY-MM-DD HH:MM
 

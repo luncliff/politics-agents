@@ -8,13 +8,7 @@ indent_size = 2
 insert_final_newline = true
 trim_trailing_whitespace = true
 
-[*.{ps1,cmd,bat}]
-end_of_line = crlf
-
-[*.py]
-indent_size = 4
-
-[Makefile]
+[*.go]
 indent_style = tab
 
 [*.md]

@@ -1,32 +1,45 @@
 {
   "mcpServers": {
+    "civic": {
+      "type": "stdio",
+      "command": "go",
+      "args": ["run", "./cmd/civic"],
+      "tools": ["draft"]
+    },
+    "llmwiki": {
+      "type": "stdio",
+      "command": "go",
+      "args": ["run", ".", "wiki"],
+      "tools": ["wiki_status", "wiki_query", "wiki_read_page", "wiki_list_pages", "wiki_lint"]
+    },
     "notebooklm": {
       "type": "stdio",
       "command": "uvx",
       "args": [
         "--from",
-        "notebooklm-mcp-cli",
+        "notebooklm-mcp-cli==0.21.5",
         "notebooklm-mcp"
-      ]
+      ],
+      "tools": ["notebook_get", "notebook_list", "notebook_describe", "notebook_query", "refresh_auth"]
     },
     "legalize-kr": {
       "type": "stdio",
       "command": "uvx",
       "args": [
         "--from",
-        "legalize-cli[mcp]",
+        "legalize-cli[mcp]==0.7.0",
         "legalize-mcp"
-      ],
-      "env": {
-        "GH_HOST": "github.com",
-        "GITHUB_TOKEN": "${env:GITHUB_TOKEN}"
-      }
+      ]
     },
     "playwright": {
+      "type": "stdio",
       "command": "npx",
       "args": [
-        "@playwright/mcp@latest"
-      ]
+        "-y",
+        "@playwright/mcp@0.0.88",
+        "--isolated"
+      ],
+      "tools": ["browser_navigate", "browser_snapshot", "browser_click", "browser_select_option", "browser_wait_for", "browser_close"]
     }
   }
 }
