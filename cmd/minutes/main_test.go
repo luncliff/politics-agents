@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/chromedp/chromedp"
-	"github.com/luncliff/politics-agents/internal/archive"
+	"github.com/luncliff/politics-agents/cmd/internal/archive"
 )
 
 func TestMinutes(t *testing.T) {

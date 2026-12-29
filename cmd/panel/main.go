@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/luncliff/politics-agents/internal/archive"
+	"github.com/luncliff/politics-agents/cmd/internal/archive"
 	"github.com/parquet-go/parquet-go"
 )
 

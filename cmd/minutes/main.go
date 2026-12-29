@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/chromedp/chromedp"
-	"github.com/luncliff/politics-agents/internal/archive"
+	"github.com/luncliff/politics-agents/cmd/internal/archive"
 	"github.com/temoto/robotstxt"
 )
 

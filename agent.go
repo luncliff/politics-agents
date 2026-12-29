@@ -9,13 +9,14 @@ import (
 )
 
 type assignment struct {
-	Question string   `json:"question"`
-	Location string   `json:"location"`
-	Sources  []source `json:"sources"`
-	Prior    string   `json:"priorWiki,omitempty"`
-	Skill    string   `json:"skill,omitempty"`
-	Law      string   `json:"law,omitempty"`
-	Article  string   `json:"article,omitempty"`
+	Question string    `json:"question"`
+	Input    string    `json:"input,omitempty"`
+	Location string    `json:"location"`
+	Sources  []source  `json:"sources"`
+	Prior    *wikiPage `json:"priorWiki,omitempty"`
+	Skill    string    `json:"skill,omitempty"`
+	Law      string    `json:"law,omitempty"`
+	Article  string    `json:"article,omitempty"`
 	guide    string
 }
 
@@ -43,28 +44,8 @@ func encode(instruction string, data any) (string, error) {
 	return strings.TrimSuffix(b.String(), "\n"), nil
 }
 
-type researcher struct{}
-type reviewer struct{}
-type editor struct{}
-
-func (researcher) name() string { return "researcher" }
-func (reviewer) name() string   { return "reviewer" }
-func (editor) name() string     { return "editor" }
-
-func (researcher) prompt(h handoff) (string, error) {
-	return encode("Apply only the analytical criteria in guide. Return updated findings with evidence.", struct {
-		Task     *assignment `json:"task"`
-		Guide    string      `json:"guide,omitempty"`
-		Feedback string      `json:"feedback,omitempty"`
-	}{h.Task, h.Task.guide, h.Feedback})
-}
-
-func (reviewer) prompt(h handoff) (string, error) {
-	return encode("Review the request independently. Return updated concerns and limits.", handoff{Task: h.Task, Feedback: h.Feedback})
-}
-
-func (editor) prompt(h handoff) (string, error) {
-	return encode(`Return only JSON, no fences: {"title":"short Korean title","facts":[{"text":"one fact","source":1,"evidence":"short exact substring of source text"}],"interpretation":"requested deliverable in Korean Markdown","limits":"uncertainty or missing evidence"}. Source numbers are one-based indices of task.sources only. No sources means facts must be []. Use a verbatim evidence span of at least five characters per fact. Never infer details missing from sources, even in interpretation. No URLs or headings.`, h)
+func stripFence(raw string) string {
+	return strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(raw), "```json"), "```"))
 }
 
 type message struct {

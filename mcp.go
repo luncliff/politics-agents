@@ -5,60 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/luncliff/politics-agents/internal/civic"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
-
-const (
-	wikiURL  = "https://raw.githubusercontent.com/microsoft/llmwiki/504891fae83f796ecf3ab295413dc125c61d8d02/plugin/server/llmwiki-mcp.cjs"
-	wikiHash = "8f48e94c9177260a1f6802eebc7065bd32b3eac1e18d95e15bde565e0f9bbfa3"
-)
-
-func wikiCommand(ctx context.Context) (*exec.Cmd, error) {
-	path := filepath.Join(".cache", "wiki", "llmwiki-mcp.cjs")
-	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, wikiURL, nil)
-		if err != nil {
-			return nil, err
-		}
-		resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
-		if err != nil {
-			return nil, err
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("LLM Wiki: %s", resp.Status)
-		}
-		data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		if err != nil {
-			return nil, err
-		}
-		if civic.Digest(data) != wikiHash {
-			return nil, errors.New("downloaded LLM Wiki checksum mismatch")
-		}
-		if err := writeNew(path, data); err != nil && !errors.Is(err, os.ErrExist) {
-			return nil, err
-		}
-	} else if err != nil {
-		return nil, err
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	if civic.Digest(data) != wikiHash {
-		return nil, errors.New("cached LLM Wiki checksum mismatch")
-	}
-	return exec.CommandContext(ctx, "node", path), nil
-}
 
 func connect(ctx context.Context, cmd *exec.Cmd) (*mcp.ClientSession, error) {
 	client := mcp.NewClient(&mcp.Implementation{Name: "politics-agents", Version: "1"}, nil)
@@ -88,30 +42,6 @@ func call(ctx context.Context, s *mcp.ClientSession, tool string, args map[strin
 		return "", fmt.Errorf("%s: tool failed", tool)
 	}
 	return text.Text, nil
-}
-
-func wiki(ctx context.Context, tool string, args map[string]string) (string, error) {
-	cmd, err := wikiCommand(ctx)
-	if err != nil {
-		return "", err
-	}
-	s, err := connect(ctx, cmd)
-	if err != nil {
-		return "", err
-	}
-	defer s.Close()
-	root, err := os.Getwd()
-	if err != nil {
-		return "", err
-	}
-	open := "wiki_open"
-	if tool == "wiki_write_page" {
-		open = "wiki_init"
-	}
-	if _, err := call(ctx, s, open, map[string]string{"path": root}); err != nil {
-		return "", err
-	}
-	return call(ctx, s, tool, args)
 }
 
 func article(ctx context.Context, law, number string) (source, error) {
@@ -187,7 +117,7 @@ func articleSource(text, law, number string, now time.Time) (source, error) {
 			label += " · 로컬 복제본 기준, 이후 개정 미확인"
 		}
 	}
-	hash := civic.Digest(data)
+	hash := checksum(data)
 	if err := cache(filepath.Join(".copilot", "sources", hash+".json"), data); err != nil {
 		return source{}, err
 	}

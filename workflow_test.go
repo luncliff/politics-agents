@@ -13,7 +13,7 @@ import (
 const (
 	planDraft = `{"done":false,"roles":[],"feedback":""}`
 	complete  = `{"done":true,"roles":[],"feedback":""}`
-	goodDraft = `{"title":"초안","facts":[],"interpretation":"설계","limits":"범위"}`
+	goodDraft = `{"answer":"설계","facts":[],"limits":"범위"}`
 )
 
 type testSession struct {
@@ -71,24 +71,6 @@ func (p testProvider) stop() error {
 	return err
 }
 
-func TestResearcherAndReviewerStayIndependent(t *testing.T) {
-	h := handoff{
-		Task:  &assignment{Question: "question", guide: "skill-body"},
-		Notes: map[string]string{"researcher": "private-note"}, Draft: "old-draft", Feedback: "specific-gap",
-	}
-	for _, r := range []role{researcher{}, reviewer{}, editor{}} {
-		t.Run(r.name(), func(t *testing.T) {
-			p, err := r.prompt(h)
-			if err != nil || !strings.Contains(p, "question") || !strings.Contains(p, "specific-gap") ||
-				strings.Contains(p, "skill-body") != (r.name() == "researcher") ||
-				strings.Contains(p, "private-note") != (r.name() == "editor") ||
-				strings.Contains(p, "old-draft") != (r.name() == "editor") {
-				t.Fatalf("incorrect handoff %s: %v", p, err)
-			}
-		})
-	}
-}
-
 func TestParallelAnalysisAndTargetedRevision(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
@@ -118,7 +100,7 @@ func TestParallelAnalysisAndTargetedRevision(t *testing.T) {
 	}
 	edit := &testSession{responses: []string{goodDraft, strings.Replace(goodDraft, "설계", "보완", 1)}}
 	plan := &testSession{responses: []string{planDraft, `{"done":false,"roles":["reviewer"],"feedback":"check scope"}`, complete}}
-	o := newOrchestrator(testProvider{"orchestrator": plan, "editor": edit, "researcher": research, "reviewer": review})
+	o := newWorkflow(testProvider{"orchestrator": plan, "editor": edit, "researcher": research, "reviewer": review})
 	body, err := o.run(ctx, &assignment{Question: "compare", Sources: []source{{Text: "law"}}})
 	if closeErr := o.close(); err != nil || closeErr != nil || !strings.Contains(string(body), "보완") {
 		t.Fatalf("draft: %s %v %v", body, err, closeErr)
@@ -138,7 +120,7 @@ func TestMultipleAssignmentsReuseSessions(t *testing.T) {
 	plan := &testSession{responses: []string{planDraft, complete, `{"done":false,"roles":["reviewer"],"feedback":""}`, complete}}
 	edit := &testSession{responses: []string{goodDraft, goodDraft}}
 	review := &testSession{responses: []string{"review"}}
-	o := newOrchestrator(testProvider{"orchestrator": plan, "editor": edit, "reviewer": review})
+	o := newWorkflow(testProvider{"orchestrator": plan, "editor": edit, "reviewer": review})
 	defer o.close()
 	for _, q := range []string{"first", "second"} {
 		if _, err := o.run(t.Context(), &assignment{Question: q}); err != nil {
@@ -154,7 +136,7 @@ func TestMultipleAssignmentsReuseSessions(t *testing.T) {
 func TestResetFailureDoesNotSendNextQuestion(t *testing.T) {
 	failure := errors.New("cannot reset")
 	plan := &testSession{responses: []string{planDraft, complete}, resetErr: failure}
-	o := newOrchestrator(testProvider{"orchestrator": plan, "editor": {responses: []string{goodDraft}}})
+	o := newWorkflow(testProvider{"orchestrator": plan, "editor": {responses: []string{goodDraft}}})
 	defer o.close()
 	if _, err := o.run(t.Context(), &assignment{Question: "first"}); err != nil {
 		t.Fatal(err)
@@ -170,7 +152,7 @@ func TestFailureCancelsPeerAndSkipsEditor(t *testing.T) {
 	started := make(chan struct{})
 	failure := errors.New("failed query")
 	cleanup := errors.New("reviewer disconnect failed")
-	o := newOrchestrator(testProvider{
+	o := newWorkflow(testProvider{
 		"orchestrator": {responses: []string{planDraft}},
 		"researcher": {handle: func(ctx context.Context) (string, error) {
 			select {
@@ -189,6 +171,7 @@ func TestFailureCancelsPeerAndSkipsEditor(t *testing.T) {
 			return "", ctx.Err()
 		}},
 	})
+
 	defer o.close()
 	if _, err := o.run(ctx, &assignment{Sources: []source{{Text: "source"}}}); !errors.Is(err, failure) || !errors.Is(err, cleanup) {
 		t.Fatal(err)
@@ -196,7 +179,7 @@ func TestFailureCancelsPeerAndSkipsEditor(t *testing.T) {
 }
 
 func TestMalformedDecisionPreservesCause(t *testing.T) {
-	o := newOrchestrator(testProvider{"orchestrator": {responses: []string{`{"done":`}}})
+	o := newWorkflow(testProvider{"orchestrator": {responses: []string{`{"done":`}}})
 	defer o.close()
 	_, err := o.run(t.Context(), &assignment{})
 	if _, ok := errors.AsType[*json.SyntaxError](err); !ok {
@@ -204,18 +187,11 @@ func TestMalformedDecisionPreservesCause(t *testing.T) {
 	}
 }
 
-func TestOrchestratorGuards(t *testing.T) {
-	for _, raw := range []string{complete, `{}`, `{"done":false,"roles":["shell"]}`, `{"done":false,"roles":["editor"]}`, `{"done":false,"roles":["reviewer","reviewer"]}`} {
-		o := newOrchestrator(testProvider{"orchestrator": {responses: []string{raw}}})
-		if _, err := o.decide(t.Context(), handoff{Task: &assignment{}}); err == nil {
-			t.Errorf("accepted %s", raw)
-		}
-		o.close()
-	}
+func TestRevisionLimit(t *testing.T) {
 	retry := `{"done":false,"roles":[],"feedback":"revise"}`
 	plan := &testSession{responses: []string{planDraft, retry, retry, retry}}
 	edit := &testSession{responses: []string{goodDraft, goodDraft, goodDraft}}
-	o := newOrchestrator(testProvider{"orchestrator": plan, "editor": edit})
+	o := newWorkflow(testProvider{"orchestrator": plan, "editor": edit})
 	defer o.close()
 	if data, err := o.run(t.Context(), &assignment{}); err == nil || data != nil || len(edit.prompts) != maxDrafts {
 		t.Fatalf("unbounded revision: %s %v", data, err)
@@ -224,7 +200,7 @@ func TestOrchestratorGuards(t *testing.T) {
 
 func TestEditorValidationOverridesCompletion(t *testing.T) {
 	plan := &testSession{responses: []string{planDraft, complete}}
-	o := newOrchestrator(testProvider{"orchestrator": plan, "editor": {responses: []string{`{"title":"초안"}`}}})
+	o := newWorkflow(testProvider{"orchestrator": plan, "editor": {responses: []string{`{"title":"초안"}`}}})
 	defer o.close()
 	if body, err := o.run(t.Context(), &assignment{}); err == nil || body != nil || !strings.Contains(plan.prompts[1], "validationError") {
 		t.Fatal("accepted invalid draft")
@@ -234,13 +210,13 @@ func TestEditorValidationOverridesCompletion(t *testing.T) {
 func TestValidationFeedbackAndAnswerScope(t *testing.T) {
 	plan := &testSession{responses: []string{planDraft, `{"done":false,"roles":[],"feedback":"fix format"}`, complete}}
 	edit := &testSession{responses: []string{`{}`, goodDraft}}
-	o := newOrchestrator(testProvider{"orchestrator": plan, "editor": edit})
+	o := newWorkflow(testProvider{"orchestrator": plan, "editor": edit})
 	defer o.close()
 	if _, err := o.run(t.Context(), &assignment{Question: "one sentence"}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(edit.prompts[1], "validationError") || !strings.Contains(plan.prompts[2], `"answer":"설계"`) ||
-		strings.Contains(plan.prompts[2], "interpretation") || strings.Contains(plan.prompts[2], "validationError") {
+		strings.Contains(plan.prompts[2], `"limits"`) || strings.Contains(plan.prompts[2], "validationError") {
 		t.Fatal("judge must see the corrected answer, not the editor's transport format")
 	}
 }
@@ -250,7 +226,7 @@ func TestQueuedCancellationAndShutdown(t *testing.T) {
 		release := make(chan struct{})
 		plan := &testSession{responses: []string{planDraft, complete}}
 		edit := &testSession{handle: func(context.Context) (string, error) { <-release; return goodDraft, nil }}
-		o := newApplication(newOrchestrator(testProvider{"orchestrator": plan, "editor": edit}))
+		o := newApplication(newWorkflow(testProvider{"orchestrator": plan, "editor": edit}))
 		finished := make(chan error, 1)
 		go func() { _, err := o.run(t.Context(), &assignment{Question: "first"}); finished <- err }()
 		synctest.Wait()

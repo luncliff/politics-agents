@@ -1,3 +1,4 @@
+// Package archive preserves original downloads for the minutes and panel commands.
 package archive
 
 import (
